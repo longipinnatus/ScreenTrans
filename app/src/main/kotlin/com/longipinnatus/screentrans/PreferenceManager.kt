@@ -44,11 +44,16 @@ class PreferenceManager(private val context: Context) {
         val PIXEL_THRESH = floatPreferencesKey("pixel_thresh")
         val BOX_THRESH = floatPreferencesKey("box_thresh")
         val UNCLIP_RATIO = floatPreferencesKey("unclip_ratio")
+        val REC_CONFIDENCE_THRESH = floatPreferencesKey("rec_confidence_thresh")
+        val SHORT_BOX_CONFIDENCE_THRESH = floatPreferencesKey("short_box_confidence_thresh")
+        val FILTER_COLORFUL_ICONS = booleanPreferencesKey("filter_colorful_icons")
         val DET_MODEL_TYPE = stringPreferencesKey("det_model_type")
         val REC_MODEL_TYPE = stringPreferencesKey("rec_model_type")
         val DET_CUSTOM_MODEL_PATH = stringPreferencesKey("det_custom_model_path")
         val REC_CUSTOM_MODEL_PATH = stringPreferencesKey("rec_custom_model_path")
         val TEXT_ORIENTATION = intPreferencesKey("text_orientation")
+        val TRANSLATION_PROFILES = stringPreferencesKey("translation_profiles")
+        val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
         val BASE_URL = stringPreferencesKey("base_url")
         val API_KEY = stringPreferencesKey("api_key")
         val TARGET_LANGUAGE = stringPreferencesKey("target")
@@ -60,10 +65,6 @@ class PreferenceManager(private val context: Context) {
         val ENABLE_STREAMING = booleanPreferencesKey("enable_streaming")
         val ADAPTIVE_COLORS = booleanPreferencesKey("adaptive_colors")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
-        val PRICE_INPUT_CACHED = doublePreferencesKey("price_input_cached")
-        val PRICE_INPUT_UNCACHED = doublePreferencesKey("price_input_uncached")
-        val PRICE_OUTPUT = doublePreferencesKey("price_output")
-        val CURRENCY_SYMBOL = stringPreferencesKey("currency_symbol")
         val FILTER_RULES = stringPreferencesKey("filter_rules")
     }
 
@@ -76,6 +77,11 @@ class PreferenceManager(private val context: Context) {
             }
         }
         .map { prefs ->
+            val profiles = parseTranslationProfiles(prefs)
+            val activeId = prefs[ACTIVE_PROFILE_ID]
+                ?.takeIf { id -> profiles.any { it.id == id } }
+                ?: profiles.first().id
+
             AppSettings.SettingsData(
                 ocrOnly = prefs[OCR_ONLY] ?: AppSettings.DEFAULT_OCR_ONLY,
                 regionMode = prefs[REGION_MODE] ?: AppSettings.DEFAULT_REGION_MODE,
@@ -100,26 +106,18 @@ class PreferenceManager(private val context: Context) {
                 pixelThresh = prefs[PIXEL_THRESH] ?: AppSettings.DEFAULT_PIXEL_THRESH,
                 boxThresh = prefs[BOX_THRESH] ?: AppSettings.DEFAULT_BOX_THRESH,
                 unclipRatio = prefs[UNCLIP_RATIO] ?: AppSettings.DEFAULT_UNCLIP_RATIO,
+                recConfidenceThresh = prefs[REC_CONFIDENCE_THRESH] ?: AppSettings.DEFAULT_REC_CONFIDENCE_THRESH,
+                shortBoxConfidenceThresh = prefs[SHORT_BOX_CONFIDENCE_THRESH] ?: AppSettings.DEFAULT_SHORT_BOX_CONFIDENCE_THRESH,
+                filterColorfulIcons = prefs[FILTER_COLORFUL_ICONS] ?: AppSettings.DEFAULT_FILTER_COLORFUL_ICONS,
                 detModelType = prefs[DET_MODEL_TYPE] ?: AppSettings.DEFAULT_DET_MODEL,
                 recModelType = prefs[REC_MODEL_TYPE] ?: AppSettings.DEFAULT_REC_MODEL,
                 detCustomModelPath = prefs[DET_CUSTOM_MODEL_PATH] ?: AppSettings.DEFAULT_DET_CUSTOM_MODEL_PATH,
                 recCustomModelPath = prefs[REC_CUSTOM_MODEL_PATH] ?: AppSettings.DEFAULT_REC_CUSTOM_MODEL_PATH,
                 textOrientation = prefs[TEXT_ORIENTATION] ?: AppSettings.DEFAULT_TEXT_ORIENTATION,
-                baseUrl = prefs[BASE_URL] ?: AppSettings.DEFAULT_BASE_URL,
-                apiKey = prefs[API_KEY] ?: AppSettings.DEFAULT_API_KEY,
-                targetLanguage = prefs[TARGET_LANGUAGE] ?: AppSettings.DEFAULT_TARGET_LANGUAGE,
-                backgroundInfo = prefs[BACKGROUND_INFO] ?: AppSettings.DEFAULT_BACKGROUND_INFO,
-                systemPrompt = prefs[SYSTEM_PROMPT] ?: AppSettings.DEFAULT_SYSTEM_PROMPT_TEMPLATE,
-                model = prefs[MODEL] ?: AppSettings.DEFAULT_MODEL,
-                forceJsonResponse = prefs[FORCE_JSON_RESPONSE] ?: AppSettings.DEFAULT_FORCE_JSON_RESPONSE,
-                extraParams = prefs[CUSTOM_PARAMS] ?: AppSettings.DEFAULT_EXTRA_PARAMS,
-                enableStreaming = prefs[ENABLE_STREAMING] ?: AppSettings.DEFAULT_ENABLE_STREAMING,
+                translationProfiles = profiles,
+                activeProfileId = activeId,
                 adaptiveColors = prefs[ADAPTIVE_COLORS] ?: AppSettings.DEFAULT_ADAPTIVE_COLORS,
                 appLanguage = prefs[APP_LANGUAGE] ?: AppSettings.DEFAULT_APP_LANGUAGE,
-                priceInputCached = prefs[PRICE_INPUT_CACHED] ?: AppSettings.DEFAULT_PRICE_INPUT_CACHED,
-                priceInputUncached = prefs[PRICE_INPUT_UNCACHED] ?: AppSettings.DEFAULT_PRICE_INPUT_UNCACHED,
-                priceOutput = prefs[PRICE_OUTPUT] ?: AppSettings.DEFAULT_PRICE_OUTPUT,
-                currencySymbol = prefs[CURRENCY_SYMBOL] ?: AppSettings.DEFAULT_CURRENCY_SYMBOL,
                 filterRules = parseFilterRules(prefs[FILTER_RULES])
             )
         }
@@ -128,6 +126,43 @@ class PreferenceManager(private val context: Context) {
             started = SharingStarted.Eagerly,
             initialValue = null
         )
+
+    private fun parseTranslationProfiles(prefs: Preferences): List<AppSettings.TranslationProfile> {
+        val json = prefs[TRANSLATION_PROFILES]
+        if (!json.isNullOrBlank()) {
+            try {
+                val type = object : TypeToken<List<AppSettings.TranslationProfile>>() {}.type
+                val parsed: List<AppSettings.TranslationProfile>? = gson.fromJson(json, type)
+                if (!parsed.isNullOrEmpty()) {
+                    return parsed.map { profile ->
+                        if (profile.provider != AppSettings.PROVIDER_LLM && profile.provider != AppSettings.PROVIDER_GOOGLE) {
+                            profile.copy(provider = AppSettings.PROVIDER_GOOGLE)
+                        } else {
+                            profile
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to parse translation profiles", e)
+            }
+        }
+        return listOf(
+            AppSettings.TranslationProfile(
+                id = AppSettings.DEFAULT_PROFILE_ID,
+                name = AppSettings.DEFAULT_PROFILE_NAME,
+                provider = AppSettings.DEFAULT_TRANSLATION_PROVIDER,
+                baseUrl = prefs[BASE_URL] ?: AppSettings.DEFAULT_BASE_URL,
+                apiKey = prefs[API_KEY] ?: AppSettings.DEFAULT_API_KEY,
+                model = prefs[MODEL] ?: AppSettings.DEFAULT_MODEL,
+                targetLanguage = prefs[TARGET_LANGUAGE] ?: AppSettings.DEFAULT_TARGET_LANGUAGE,
+                systemPrompt = prefs[SYSTEM_PROMPT] ?: AppSettings.DEFAULT_SYSTEM_PROMPT_TEMPLATE,
+                backgroundInfo = prefs[BACKGROUND_INFO] ?: AppSettings.DEFAULT_BACKGROUND_INFO,
+                forceJsonResponse = prefs[FORCE_JSON_RESPONSE] ?: AppSettings.DEFAULT_FORCE_JSON_RESPONSE,
+                extraParams = prefs[CUSTOM_PARAMS] ?: AppSettings.DEFAULT_EXTRA_PARAMS,
+                enableStreaming = prefs[ENABLE_STREAMING] ?: AppSettings.DEFAULT_ENABLE_STREAMING
+            )
+        )
+    }
 
 
     private fun parseFilterRules(json: String?): List<AppSettings.FilterRule> {
@@ -166,26 +201,18 @@ class PreferenceManager(private val context: Context) {
             prefs[PIXEL_THRESH] = data.pixelThresh
             prefs[BOX_THRESH] = data.boxThresh
             prefs[UNCLIP_RATIO] = data.unclipRatio
+            prefs[REC_CONFIDENCE_THRESH] = data.recConfidenceThresh
+            prefs[SHORT_BOX_CONFIDENCE_THRESH] = data.shortBoxConfidenceThresh
+            prefs[FILTER_COLORFUL_ICONS] = data.filterColorfulIcons
             prefs[DET_MODEL_TYPE] = data.detModelType
             prefs[REC_MODEL_TYPE] = data.recModelType
             prefs[DET_CUSTOM_MODEL_PATH] = data.detCustomModelPath
             prefs[REC_CUSTOM_MODEL_PATH] = data.recCustomModelPath
             prefs[TEXT_ORIENTATION] = data.textOrientation
-            prefs[BASE_URL] = data.baseUrl
-            prefs[API_KEY] = data.apiKey
-            prefs[TARGET_LANGUAGE] = data.targetLanguage
-            prefs[BACKGROUND_INFO] = data.backgroundInfo
-            prefs[SYSTEM_PROMPT] = data.systemPrompt
-            prefs[MODEL] = data.model
-            prefs[FORCE_JSON_RESPONSE] = data.forceJsonResponse
-            prefs[CUSTOM_PARAMS] = data.extraParams
-            prefs[ENABLE_STREAMING] = data.enableStreaming
+            prefs[TRANSLATION_PROFILES] = gson.toJson(data.translationProfiles)
+            prefs[ACTIVE_PROFILE_ID] = data.activeProfileId
             prefs[ADAPTIVE_COLORS] = data.adaptiveColors
             prefs[APP_LANGUAGE] = data.appLanguage
-            prefs[PRICE_INPUT_CACHED] = data.priceInputCached
-            prefs[PRICE_INPUT_UNCACHED] = data.priceInputUncached
-            prefs[PRICE_OUTPUT] = data.priceOutput
-            prefs[CURRENCY_SYMBOL] = data.currencySymbol
             prefs[FILTER_RULES] = gson.toJson(data.filterRules)
         }
     }

@@ -69,6 +69,9 @@
     <string name="pixel_thresh">ピクセル閾値</string>
     <string name="box_thresh">ボックス閾値</string>
     <string name="unclip_ratio">アンクリップ比率</string>
+    <string name="rec_confidence_thresh">認識信頼度閾値</string>
+    <string name="short_box_confidence_thresh">短文信頼度閾値</string>
+    <string name="filter_colorful_icons">カラーアイコン / 絵文字を除外</string>
 
     <string name="overlay_settings">オーバーレイ設定</string>
     <string name="overlay_font">オーバーレイフォント</string>
@@ -89,22 +92,27 @@
     <string name="show_merged_boxes">統合後のボックスを表示</string>
 
     <string name="translation_settings">翻訳設定</string>
+    <string name="translation_profiles">翻訳プロファイル</string>
+    <string name="add_profile">新規プロファイル</string>
+    <string name="duplicate_profile">プロファイルを複製</string>
+    <string name="rename_profile">名前を変更</string>
+    <string name="delete_profile">プロファイルを削除</string>
+    <string name="profile_name">プロファイル名</string>
+    <string name="translation_provider">翻訳エンジン</string>
+    <string name="provider_llm">LLM API</string>
+    <string name="provider_google">Google</string>
+    <string name="provider_google_desc">無料の Google 翻訳を使用します（APIキー不要・Googleへの接続が必要）。</string>
     <string name="base_url">ベースURL</string>
     <string name="api_key">APIキー</string>
     <string name="model_name">モデル名</string>
     <string name="target_language">ターゲット言語</string>
     <string name="system_prompt">システムプロンプト</string>
     <string name="background_info">背景情報</string>
+    <string name="glossary">用語集</string>
+    <string name="glossary_placeholder">1行に1件（例：用語 = 訳語）</string>
     <string name="enable_streaming">ストリーミングレスポンスを有効化</string>
     <string name="force_json">JSONレスポンスを強制</string>
     <string name="custom_params">カスタムAPIパラメータ (JSON)</string>
-
-    <string name="pricing_title">モデル料金 (100万トークンあたり)</string>
-    <string name="currency_symbol">通貨記号</string>
-    <string name="currency_custom">カスタム</string>
-    <string name="input_cached">入力 (キャッシュヒット)</string>
-    <string name="input_uncached">入力 (キャッシュミス)</string>
-    <string name="output_price">出力</string>
 
     <string name="select_target_lang">ターゲット言語を選択</string>
     <string name="lang_manual">言語名 (手動入力可)</string>
@@ -138,7 +146,6 @@
     <string name="stats_range_today">今日</string>
     <string name="stats_range_month">今月</string>
     <string name="stats_range_all">全期間</string>
-    <string name="estimated_cost">推定コスト</string>
     <string name="total_tokens">総トークン数</string>
     <string name="prompt_tokens">プロンプトトークン</string>
     <string name="completion_tokens">生成トークン</string>

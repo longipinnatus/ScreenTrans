@@ -3,15 +3,20 @@ package com.longipinnatus.screentrans
 import android.util.Log
 import androidx.annotation.Keep
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 object TranslationEngine {
     private const val TAG = "TranslationEngine"
+    private const val GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/t"
+    private const val GOOGLE_CLIENT_ID = "dict-chrome-ex"
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
@@ -19,21 +24,32 @@ object TranslationEngine {
         .build()
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val gson = Gson()
+    @Volatile
     private var currentCall: Call? = null
+    @Volatile
+    private var isCancelled = false
+
     private val THINKING_TAGS_REGEX = Regex("<(think|thought|reasoning)>.*?</\\1>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val MARKDOWN_CODE_BLOCK_REGEX = Regex("^```(?:json)?|```$")
     private val JSON_ITEM_PATTERN = """\{\s*"id"\s*:\s*"?(\d+)"?\s*,\s*"text"\s*:\s*"(.*?)"(?=\s*[},])""".toRegex(RegexOption.DOT_MATCHES_ALL)
 
     fun cancel() {
+        isCancelled = true
         currentCall?.cancel()
         currentCall = null
     }
 
     fun fetchModels(baseUrl: String, apiKey: String): List<String> {
-        val url = "${baseUrl.trimEnd('/')}/models"
+        val trimmedBaseUrl = baseUrl.trim().trimEnd('/')
+        if (trimmedBaseUrl.isEmpty()) return emptyList()
+        val url = "$trimmedBaseUrl/models"
         val request = Request.Builder()
             .url(url)
-            .addHeader("Authorization", "Bearer $apiKey")
+            .apply {
+                if (apiKey.isNotBlank()) {
+                    addHeader("Authorization", "Bearer ${apiKey.trim()}")
+                }
+            }
             .get()
             .build()
 
@@ -64,28 +80,48 @@ object TranslationEngine {
             return blocks
         }
 
-        if (settings.apiKey.isEmpty()) {
-            blocks.forEach { block -> block.translatedText = "API Key Required" }
-            LogManager.logSimple(LogType.DEBUG, TAG, "Cannot perform translation due to empty API key")
+        isCancelled = false
+        val profile = settings.activeProfile
+        return when (profile.provider) {
+            AppSettings.PROVIDER_GOOGLE -> translateWithGoogle(blocks, profile, onUpdate)
+            else -> translateWithLlm(blocks, profile, onUpdate)
+        }
+    }
+
+    internal fun buildSystemPrompt(profile: AppSettings.TranslationProfile): String {
+        val systemPrompt = profile.systemPrompt.replace("{targetLanguage}", profile.targetLanguage)
+        return buildString {
+            append(systemPrompt)
+            if (profile.backgroundInfo.isNotBlank()) {
+                append("\n\n# Background\n${profile.backgroundInfo.trim()}")
+            }
+            if (profile.glossary.isNotBlank()) {
+                append("\n\n# Glossary\n${profile.glossary.trim()}")
+            }
+        }
+    }
+
+    private fun translateWithLlm(
+        blocks: List<TextBlock>,
+        profile: AppSettings.TranslationProfile,
+        onUpdate: ((Int) -> Unit)?
+    ): List<TextBlock> {
+        val trimmedBaseUrl = profile.baseUrl.trim().trimEnd('/')
+        if (trimmedBaseUrl.isEmpty()) {
+            blocks.forEach { block -> block.translatedText = "Base URL Required" }
+            LogManager.logSimple(LogType.DEBUG, TAG, "Cannot perform translation due to empty Base URL")
             return blocks
         }
 
-        val systemPrompt = settings.systemPrompt.replace("{targetLanguage}", settings.targetLanguage)
-        val fullSystemPrompt = buildString {
-            append(systemPrompt)
-            if (settings.backgroundInfo.isNotBlank()) {
-                append("\n${settings.backgroundInfo}")
-            }
-        }
-
+        val fullSystemPrompt = buildSystemPrompt(profile)
         val textsToTranslate = blocks.mapIndexed { index, block ->
             mapOf("id" to index, "text" to block.text)
         }
         val jsonInput = gson.toJson(textsToTranslate)
 
-        val stream = (settings.enableStreaming) && (onUpdate != null)
+        val stream = profile.enableStreaming && (onUpdate != null)
         val requestBodyMap = mutableMapOf(
-            "model" to settings.model,
+            "model" to profile.model,
             "messages" to listOf(
                 mapOf("role" to "system", "content" to fullSystemPrompt),
                 mapOf("role" to "user", "content" to jsonInput)
@@ -97,24 +133,26 @@ object TranslationEngine {
             requestBodyMap["stream_options"] = mapOf("include_usage" to true)
         }
 
-        if (settings.forceJsonResponse) {
+        if (profile.forceJsonResponse) {
             requestBodyMap["response_format"] = mapOf("type" to "json_object")
         }
 
         // Merge custom params
         try {
-            val customParamsMap: Map<String, Any> = gson.fromJson(
-                settings.extraParams,
-                object : TypeToken<Map<String, Any>>() {}.type
-            )
-            customParamsMap.forEach { (key, value) ->
-                requestBodyMap.putIfAbsent(key, value)
+            if (profile.extraParams.isNotBlank()) {
+                val customParamsMap: Map<String, Any> = gson.fromJson(
+                    profile.extraParams,
+                    object : TypeToken<Map<String, Any>>() {}.type
+                )
+                customParamsMap.forEach { (key, value) ->
+                    requestBodyMap.putIfAbsent(key, value)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse custom params", e)
         }
 
-        val url = "${settings.baseUrl.trimEnd('/')}/chat/completions"
+        val url = "$trimmedBaseUrl/chat/completions"
         val jsonBody = gson.toJson(requestBodyMap)
 
         LogManager.logRequest(
@@ -126,7 +164,11 @@ object TranslationEngine {
 
         val request = Request.Builder()
             .url(url)
-            .addHeader("Authorization", "Bearer ${settings.apiKey}")
+            .apply {
+                if (profile.apiKey.isNotBlank()) {
+                    addHeader("Authorization", "Bearer ${profile.apiKey.trim()}")
+                }
+            }
             .post(jsonBody.toRequestBody(JSON))
             .build()
 
@@ -149,25 +191,120 @@ object TranslationEngine {
                 }
             }
         } catch (e: Exception) {
-            if (call.isCanceled()) {
-                LogManager.logSimple(LogType.DEBUG, TAG, "Translation cancelled")
-            } else {
-                LogManager.logSimple(LogType.ERROR, TAG, "Exception (${e.javaClass.simpleName}): ${e.message}")
-            }
-            
-            blocks.forEach { block ->
-                // If it's null OR it equals the original text (placeholder), it means it's not translated
-                if ((block.translatedText == null) || (block.translatedText == block.text)) {
-                    block.translatedText = "[Exception]"
-                }
-            }
-            onUpdate?.invoke(0)
+            handleTranslationError(e, call.isCanceled(), blocks, onUpdate)
         } finally {
             if (currentCall == call) {
                 currentCall = null
             }
         }
         return blocks
+    }
+
+    private fun translateWithGoogle(
+        blocks: List<TextBlock>,
+        profile: AppSettings.TranslationProfile,
+        onUpdate: ((Int) -> Unit)?
+    ): List<TextBlock> {
+        val targetLang = resolveLanguageCode(profile.targetLanguage)
+        val url = GOOGLE_TRANSLATE_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("client", GOOGLE_CLIENT_ID)
+            .addQueryParameter("sl", "auto")
+            .addQueryParameter("tl", targetLang)
+            .build()
+            .toString()
+
+        val formBuilder = FormBody.Builder()
+        blocks.forEach { block -> formBuilder.add("q", block.text) }
+
+        LogManager.logRequest(
+            TAG,
+            url = url,
+            stream = false,
+            body = gson.toJson(blocks.mapIndexed { idx, b -> mapOf("id" to idx, "text" to b.text) })
+        )
+
+        val request = Request.Builder()
+            .url(url)
+            .post(formBuilder.build())
+            .build()
+
+        val call = client.newCall(request)
+        currentCall = call
+
+        try {
+            call.execute().use { response ->
+                val body = response.body.string()
+                LogManager.logResponse(TAG, response.code, response.message, body)
+                if (!response.isSuccessful) {
+                    throw Exception("HTTP ${response.code}")
+                }
+                val translatedTexts = parseGoogleBatchResponse(body)
+                    ?: throw Exception("Parse Error: Invalid Google response")
+                applyTranslations(blocks, translatedTexts)
+                onUpdate?.invoke(0)
+            }
+        } catch (e: Exception) {
+            handleTranslationError(e, isCancelled || call.isCanceled(), blocks, onUpdate)
+        } finally {
+            if (currentCall == call) currentCall = null
+        }
+        return blocks
+    }
+
+    private fun handleTranslationError(
+        e: Exception,
+        canceled: Boolean,
+        blocks: List<TextBlock>,
+        onUpdate: ((Int) -> Unit)?
+    ) {
+        if (canceled) {
+            LogManager.logSimple(LogType.DEBUG, TAG, "Translation cancelled")
+        } else {
+            LogManager.logSimple(LogType.ERROR, TAG, "Exception (${e.javaClass.simpleName}): ${e.message}")
+        }
+
+        blocks.forEach { block ->
+            if ((block.translatedText == null) || (block.translatedText == block.text)) {
+                block.translatedText = "[Exception]"
+            }
+        }
+        onUpdate?.invoke(0)
+    }
+
+    internal fun resolveLanguageCode(targetLanguage: String): String {
+        val trimmed = targetLanguage.trim()
+        return when (trimmed.lowercase()) {
+            "简体中文", "中文", "simplified chinese", "zh", "zh-cn", "zh-hans" -> "zh-CN"
+            "繁體中文", "繁体中文", "traditional chinese", "zh-tw", "zh-hk", "zh-hant" -> "zh-TW"
+            "english", "英语", "英文", "en" -> "en"
+            "日本語", "日语", "日文", "japanese", "ja" -> "ja"
+            "한국어", "韩语", "韩文", "korean", "ko" -> "ko"
+            "français", "法语", "french", "fr" -> "fr"
+            "deutsch", "德语", "german", "de" -> "de"
+            "español", "西班牙语", "spanish", "es" -> "es"
+            "русский", "俄语", "russian", "ru" -> "ru"
+            "italiano", "意大利语", "italian", "it" -> "it"
+            "tiếng việt", "越南语", "vietnamese", "vi" -> "vi"
+            "ไทย", "泰语", "thai", "th" -> "th"
+            "melayu", "马来语", "malay", "ms" -> "ms"
+            else -> trimmed.ifEmpty { "zh-CN" }
+        }
+    }
+
+    internal fun parseGoogleBatchResponse(body: String): List<String>? {
+        return try {
+            val root = JsonParser.parseString(body).asJsonArray
+            root.map { elem ->
+                when {
+                    elem.isJsonArray -> elem.asJsonArray.get(0)?.takeIf { !it.isJsonNull }?.asString ?: ""
+                    elem.isJsonPrimitive -> elem.asString
+                    else -> ""
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to parse Google batch response: ${e.message}")
+            null
+        }
     }
 
     private fun handleNormalResponse(response: Response, blocks: List<TextBlock>) {

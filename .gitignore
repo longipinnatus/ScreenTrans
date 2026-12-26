@@ -48,3 +48,6 @@ desktop.ini
 # AI
 AGENTS.md
 .skills/
+
+# Local tests
+app/src/test/

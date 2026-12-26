@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FontDownload
@@ -320,13 +322,14 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         if (showModelPicker.value) {
+            val activeProfile = currentSettings.activeProfile
             ModelSelectionDialog(
-                baseUrl = currentSettings.baseUrl,
-                apiKey = currentSettings.apiKey,
-                currentModel = currentSettings.model,
+                baseUrl = activeProfile.baseUrl,
+                apiKey = activeProfile.apiKey,
+                currentModel = activeProfile.model,
                 onDismiss = { showModelPicker.value = false },
                 onSelect = { 
-                    onUpdate(currentSettings.copy(model = it))
+                    onUpdate(currentSettings.updateActiveProfile { p -> p.copy(model = it) })
                     showModelPicker.value = false
                 }
             )
@@ -334,10 +337,10 @@ class SettingsActivity : AppCompatActivity() {
 
         if (showLanguagePicker.value) {
             LanguageSelectionDialog(
-                currentLanguage = currentSettings.targetLanguage,
+                currentLanguage = currentSettings.activeProfile.targetLanguage,
                 onDismiss = { showLanguagePicker.value = false },
                 onSelect = {
-                    onUpdate(currentSettings.copy(targetLanguage = it))
+                    onUpdate(currentSettings.updateActiveProfile { p -> p.copy(targetLanguage = it) })
                     showLanguagePicker.value = false
                 }
             )
@@ -411,7 +414,7 @@ class SettingsActivity : AppCompatActivity() {
         val noModelsFoundMsg = stringResource(R.string.no_models_found)
 
         LaunchedEffect(Unit) {
-            if (baseUrl.isNotEmpty() && apiKey.isNotEmpty()) {
+            if (baseUrl.isNotBlank()) {
                 isLoading = true
                 try {
                     val result = withContext(Dispatchers.IO) {
@@ -1013,6 +1016,9 @@ class SettingsActivity : AppCompatActivity() {
             RowSlider(stringResource(R.string.pixel_thresh), currentSettings.pixelThresh, 0.0f..1.0f) { onUpdate(currentSettings.copy(pixelThresh = it)) }
             RowSlider(stringResource(R.string.box_thresh), currentSettings.boxThresh, 0.0f..1.0f) { onUpdate(currentSettings.copy(boxThresh = it)) }
             RowSlider(stringResource(R.string.unclip_ratio), currentSettings.unclipRatio, 1.0f..3.0f) { onUpdate(currentSettings.copy(unclipRatio = it)) }
+            RowSlider(stringResource(R.string.rec_confidence_thresh), currentSettings.recConfidenceThresh, 0.0f..1.0f) { onUpdate(currentSettings.copy(recConfidenceThresh = it)) }
+            RowSlider(stringResource(R.string.short_box_confidence_thresh), currentSettings.shortBoxConfidenceThresh, 0.0f..1.0f) { onUpdate(currentSettings.copy(shortBoxConfidenceThresh = it)) }
+            RowSwitch(stringResource(R.string.filter_colorful_icons), currentSettings.filterColorfulIcons) { onUpdate(currentSettings.copy(filterColorfulIcons = it)) }
         }
     }
 
@@ -1214,45 +1220,162 @@ class SettingsActivity : AppCompatActivity() {
         onShowModelPicker: () -> Unit,
         onShowLanguagePicker: () -> Unit
     ) {
+        val activeProfile = currentSettings.activeProfile
+        val showRenameDialog = remember { mutableStateOf(false) }
+
+        if (showRenameDialog.value) {
+            var draftName by remember(activeProfile.id, activeProfile.name) { mutableStateOf(activeProfile.name) }
+            AlertDialog(
+                onDismissRequest = { showRenameDialog.value = false },
+                title = { Text(stringResource(R.string.rename_profile)) },
+                text = {
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = { draftName = it },
+                        label = { Text(stringResource(R.string.profile_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val trimmed = draftName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onUpdate(currentSettings.updateActiveProfile { it.copy(name = trimmed) })
+                        }
+                        showRenameDialog.value = false
+                    }) {
+                        Text(stringResource(R.string.ok))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showRenameDialog.value = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
+        }
+
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(stringResource(R.string.translation_settings), style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                value = currentSettings.baseUrl,
-                onValueChange = { onUpdate(currentSettings.copy(baseUrl = it)) },
-                label = { Text(stringResource(R.string.base_url)) },
+            // Translation Profile Switcher & Actions
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            OutlinedTextField(
-                value = currentSettings.apiKey,
-                onValueChange = { onUpdate(currentSettings.copy(apiKey = it)) },
-                label = { Text(stringResource(R.string.api_key)) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            
-            // Model Selector
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.model_name), style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(4.dp))
-                OutlinedButton(
-                    onClick = onShowModelPicker,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(currentSettings.model, overflow = TextOverflow.Ellipsis, maxLines = 1)
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(stringResource(R.string.translation_profiles), style = MaterialTheme.typography.titleMedium)
+                Row {
+                    IconButton(onClick = {
+                        val newIndex = currentSettings.translationProfiles.size + 1
+                        val newProfile = AppSettings.TranslationProfile(name = "Profile $newIndex")
+                        onUpdate(
+                            currentSettings.copy(
+                                translationProfiles = currentSettings.translationProfiles + newProfile,
+                                activeProfileId = newProfile.id
+                            )
+                        )
+                    }) {
+                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_profile))
+                    }
+                    IconButton(onClick = {
+                        val copyProfile = activeProfile.copy(
+                            id = java.util.UUID.randomUUID().toString(),
+                            name = "${activeProfile.name} (Copy)"
+                        )
+                        onUpdate(
+                            currentSettings.copy(
+                                translationProfiles = currentSettings.translationProfiles + copyProfile,
+                                activeProfileId = copyProfile.id
+                            )
+                        )
+                    }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.duplicate_profile))
+                    }
+                    IconButton(onClick = { showRenameDialog.value = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.rename_profile))
+                    }
+                    if (currentSettings.translationProfiles.size > 1) {
+                        IconButton(onClick = {
+                            val remaining = currentSettings.translationProfiles.filter { it.id != activeProfile.id }
+                            onUpdate(
+                                currentSettings.copy(
+                                    translationProfiles = remaining,
+                                    activeProfileId = remaining.first().id
+                                )
+                            )
+                        }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.delete_profile),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 }
             }
 
-            // Target Language Selector
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                currentSettings.translationProfiles.forEach { profile ->
+                    val selected = profile.id == activeProfile.id
+                    if (selected) {
+                        Button(
+                            onClick = { onUpdate(currentSettings.copy(activeProfileId = profile.id)) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(profile.name, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onUpdate(currentSettings.copy(activeProfileId = profile.id)) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(profile.name, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Text(stringResource(R.string.translation_provider), style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val providers = listOf(
+                    AppSettings.PROVIDER_LLM to R.string.provider_llm,
+                    AppSettings.PROVIDER_GOOGLE to R.string.provider_google
+                )
+                providers.forEach { (providerKey, labelRes) ->
+                    val selected = activeProfile.provider == providerKey
+                    val contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    if (selected) {
+                        Button(
+                            onClick = { onUpdate(currentSettings.updateActiveProfile { it.copy(provider = providerKey) }) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = contentPadding
+                        ) {
+                            Text(stringResource(labelRes), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onUpdate(currentSettings.updateActiveProfile { it.copy(provider = providerKey) }) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = contentPadding
+                        ) {
+                            Text(stringResource(labelRes), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            // Target Language Selector (shared by all providers)
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.target_language), style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(4.dp))
@@ -1265,122 +1388,96 @@ class SettingsActivity : AppCompatActivity() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(currentSettings.targetLanguage, overflow = TextOverflow.Ellipsis, maxLines = 1)
+                        Text(activeProfile.targetLanguage, overflow = TextOverflow.Ellipsis, maxLines = 1)
                         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
-            OutlinedTextField(value = currentSettings.systemPrompt, onValueChange = { onUpdate(currentSettings.copy(systemPrompt = it)) }, label = { Text(stringResource(R.string.system_prompt)) }, modifier = Modifier.fillMaxWidth(), minLines = 3)
-            OutlinedTextField(value = currentSettings.backgroundInfo, onValueChange = { onUpdate(currentSettings.copy(backgroundInfo = it)) }, label = { Text(stringResource(R.string.background_info)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
-
-            RowSwitch(stringResource(R.string.enable_streaming), currentSettings.enableStreaming) { onUpdate(currentSettings.copy(enableStreaming = it)) }
-            RowSwitch(stringResource(R.string.force_json), currentSettings.forceJsonResponse) { onUpdate(currentSettings.copy(forceJsonResponse = it)) }
-
-            OutlinedTextField(
-                value = currentSettings.extraParams,
-                onValueChange = { onUpdate(currentSettings.copy(extraParams = it)) },
-                label = { Text(stringResource(R.string.custom_params)) }, 
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2
-            )
-
-            HorizontalDivider()
-            Text(stringResource(R.string.pricing_title), style = MaterialTheme.typography.titleMedium)
-
-            Text(stringResource(R.string.currency_symbol), style = MaterialTheme.typography.labelLarge)
-            val presets = AppSettings.CURRENCY_SYMBOLS
-            val isCustom = currentSettings.currencySymbol !in presets
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                presets.forEach { symbol ->
-                    val selected = currentSettings.currencySymbol == symbol
-                    if (selected) {
-                        Button(onClick = { onUpdate(currentSettings.copy(currencySymbol = symbol)) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
-                            Text(symbol)
-                        }
-                    } else {
-                        OutlinedButton(onClick = { onUpdate(currentSettings.copy(currencySymbol = symbol)) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
-                            Text(symbol)
-                        }
-                    }
+            if (activeProfile.provider != AppSettings.PROVIDER_LLM) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Text(
+                        text = stringResource(R.string.provider_google_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
-                
-                // Custom Option
-                if (isCustom) {
-                    Button(onClick = { }, modifier = Modifier.weight(1.5f), contentPadding = PaddingValues(0.dp)) {
-                        Text(stringResource(R.string.currency_custom))
-                    }
-                } else {
-                    OutlinedButton(onClick = { onUpdate(currentSettings.copy(currencySymbol = "")) }, modifier = Modifier.weight(1.5f), contentPadding = PaddingValues(0.dp)) {
-                        Text(stringResource(R.string.currency_custom))
-                    }
-                }
-            }
-            
-            if (isCustom) {
+            } else {
                 OutlinedTextField(
-                    value = currentSettings.currencySymbol,
-                    onValueChange = { onUpdate(currentSettings.copy(currencySymbol = it)) },
-                    label = { Text(stringResource(R.string.currency_symbol)) },
+                    value = activeProfile.baseUrl,
+                    onValueChange = { onUpdate(currentSettings.updateActiveProfile { p -> p.copy(baseUrl = it) }) },
+                    label = { Text(stringResource(R.string.base_url)) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
-            }
-            
-            PriceTextField(
-                label = stringResource(R.string.input_cached),
-                value = currentSettings.priceInputCached,
-                currencySymbol = currentSettings.currencySymbol,
-                onValueChange = { onUpdate(currentSettings.copy(priceInputCached = it)) }
-            )
-            
-            PriceTextField(
-                label = stringResource(R.string.input_uncached),
-                value = currentSettings.priceInputUncached,
-                currencySymbol = currentSettings.currencySymbol,
-                onValueChange = { onUpdate(currentSettings.copy(priceInputUncached = it)) }
-            )
-            
-            PriceTextField(
-                label = stringResource(R.string.output_price),
-                value = currentSettings.priceOutput,
-                currencySymbol = currentSettings.currencySymbol,
-                onValueChange = { onUpdate(currentSettings.copy(priceOutput = it)) }
-            )
-        }
-    }
-
-    @Composable
-    fun PriceTextField(
-        label: String,
-        value: Double,
-        currencySymbol: String,
-        onValueChange: (Double) -> Unit
-    ) {
-        var textValue by remember { mutableStateOf(if (value == 0.0) "" else value.toString()) }
-        
-        // Update local state if external value changes (e.g. Reset)
-        LaunchedEffect(value) {
-            val currentDouble = textValue.toDoubleOrNull() ?: 0.0
-            if (currentDouble != value) {
-                textValue = if (value == 0.0) "" else value.toString()
-            }
-        }
-
-        OutlinedTextField(
-            value = textValue,
-            onValueChange = { newValue ->
-                // Allow numbers, one decimal point, and empty string
-                if (newValue.isEmpty() || newValue.matches(Regex("""^\d*\.?\d*$"""))) {
-                    textValue = newValue
-                    onValueChange(newValue.toDoubleOrNull() ?: 0.0)
+                OutlinedTextField(
+                    value = activeProfile.apiKey,
+                    onValueChange = { onUpdate(currentSettings.updateActiveProfile { p -> p.copy(apiKey = it) }) },
+                    label = { Text(stringResource(R.string.api_key)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                
+                // Model Selector
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.model_name), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = onShowModelPicker,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(activeProfile.model, overflow = TextOverflow.Ellipsis, maxLines = 1)
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    }
                 }
-            },
-            label = { Text(label) },
-            modifier = Modifier.fillMaxWidth(),
-            prefix = { Text("$currencySymbol ") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-        )
+
+                OutlinedTextField(
+                    value = activeProfile.systemPrompt,
+                    onValueChange = { onUpdate(currentSettings.updateActiveProfile { p -> p.copy(systemPrompt = it) }) },
+                    label = { Text(stringResource(R.string.system_prompt)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3
+                )
+                OutlinedTextField(
+                    value = activeProfile.backgroundInfo,
+                    onValueChange = { onUpdate(currentSettings.updateActiveProfile { p -> p.copy(backgroundInfo = it) }) },
+                    label = { Text(stringResource(R.string.background_info)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
+                )
+                OutlinedTextField(
+                    value = activeProfile.glossary,
+                    onValueChange = { onUpdate(currentSettings.updateActiveProfile { p -> p.copy(glossary = it) }) },
+                    label = { Text(stringResource(R.string.glossary)) },
+                    placeholder = { Text(stringResource(R.string.glossary_placeholder)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
+                )
+
+                RowSwitch(stringResource(R.string.enable_streaming), activeProfile.enableStreaming) {
+                    onUpdate(currentSettings.updateActiveProfile { p -> p.copy(enableStreaming = it) })
+                }
+                RowSwitch(stringResource(R.string.force_json), activeProfile.forceJsonResponse) {
+                    onUpdate(currentSettings.updateActiveProfile { p -> p.copy(forceJsonResponse = it) })
+                }
+
+                OutlinedTextField(
+                    value = activeProfile.extraParams,
+                    onValueChange = { onUpdate(currentSettings.updateActiveProfile { p -> p.copy(extraParams = it) }) },
+                    label = { Text(stringResource(R.string.custom_params)) }, 
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
+                )
+            }
+        }
     }
 
     @Composable

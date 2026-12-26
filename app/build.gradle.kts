@@ -13,8 +13,8 @@ android {
         applicationId = "com.longipinnatus.screentrans"
         minSdk = 26
         targetSdk = 37
-        versionCode = 26053101
-        versionName = "0.1.4"
+        versionCode = 26122601
+        versionName = "0.1.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionNameSuffix = "-alpha"
@@ -71,6 +71,10 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    androidResources {
+        generateLocaleConfig = true
     }
 
     splits {

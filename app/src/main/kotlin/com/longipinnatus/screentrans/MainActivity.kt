@@ -121,23 +121,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-
-        handleIntent(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIntent(intent)
-    }
-
-    private fun handleIntent(intent: Intent?) {
-        intent?.getStringExtra("TOAST_MESSAGE")?.let {
-            Toast.makeText(this, it, Toast.LENGTH_LONG).show()
-        }
-        if (intent?.getBooleanExtra("RESTART_CAPTURE", false) == true) {
-            checkPermissionsAndStart()
-        }
     }
 
     private fun checkPermissionsAndStart() {

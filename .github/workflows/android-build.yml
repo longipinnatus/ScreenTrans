@@ -18,6 +18,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
 
     - name: set up JDK 17
       uses: actions/setup-java@v5
@@ -48,6 +50,85 @@ jobs:
           echo "VERSION=manual-build-$(date +%Y%m%d-%H%M%S)" >> $GITHUB_OUTPUT
         fi
 
+    - name: Generate Release Notes
+      if: startsWith(github.ref, 'refs/tags/')
+      run: |
+        CURRENT_TAG="${{ steps.get_version.outputs.VERSION }}"
+        PREV_TAG=$(git describe --tags --abbrev=0 "${CURRENT_TAG}^" 2>/dev/null || echo "")
+        if [ -n "$PREV_TAG" ]; then
+          RANGE="${PREV_TAG}..${CURRENT_TAG}"
+        else
+          RANGE="${CURRENT_TAG}"
+        fi
+
+        python3 - "$RANGE" "$PREV_TAG" "$CURRENT_TAG" "$GITHUB_REPOSITORY" <<'EOF' > release_notes.md
+        import subprocess, sys, re
+
+        commit_range, prev_tag, curr_tag, repo = sys.argv[1:5]
+        raw = subprocess.check_output(
+            ["git", "log", commit_range, "--no-merges", "--pretty=format:%h%x1f%s%x1f%b%x1e"],
+            text=True,
+            encoding="utf-8",
+        )
+
+        groups = {
+            "feat": ("### Features", []),
+            "fix": ("### Bug Fixes", []),
+            "perf": ("### Performance & Refactoring", []),
+            "refactor": ("### Performance & Refactoring", []),
+            "other": ("### Other Changes", []),
+        }
+
+        for record in raw.strip("\x1e").split("\x1e"):
+            if not record.strip():
+                continue
+            parts = record.split("\x1f")
+            if len(parts) < 3:
+                continue
+            sha, subject, body = parts[0].strip(), parts[1].strip(), parts[2].strip()
+            m = re.match(r"^([a-zA-Z]+)(?:\([^)]+\))?!?:\s*(.+)$", subject)
+            if m:
+                ctype = m.group(1).lower()
+                title = m.group(2).strip()
+            else:
+                ctype = "other"
+                title = subject
+
+            bucket_key = ctype if ctype in groups else "other"
+            entry = [f"- {title} (`{sha}`)"]
+            if body:
+                for line in body.splitlines():
+                    s = line.strip()
+                    if not s or re.match(r"^(Closes|Fixes|Resolves)\s+#\d+", s, re.I):
+                        continue
+                    if s.startswith("- "):
+                        entry.append(f"  {s}")
+                    elif s.endswith(":"):
+                        entry.append(f"  - **{s}**")
+                    else:
+                        entry.append(f"  - {s}")
+            groups[bucket_key][1].append("\n".join(entry))
+
+        out = []
+        seen_headers = set()
+        for key in ("feat", "fix", "perf", "refactor", "other"):
+            header, items = groups[key]
+            if not items:
+                continue
+            if header not in seen_headers:
+                if out:
+                    out.append("")
+                out.append(header)
+                seen_headers.add(header)
+            out.extend(items)
+
+        if prev_tag:
+            out.append("")
+            out.append(f"**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{curr_tag}")
+
+        print("\n".join(out) if out else f"Release {curr_tag}")
+        EOF
+
     - name: Create GitHub Release
       if: startsWith(github.ref, 'refs/tags/')
       uses: softprops/action-gh-release@v2
@@ -56,7 +137,8 @@ jobs:
         name: Release ${{ steps.get_version.outputs.VERSION }}
         draft: false
         prerelease: false
-        generate_release_notes: true
+        generate_release_notes: false
+        body_path: release_notes.md
         files: app/build/outputs/apk/release/*.apk
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

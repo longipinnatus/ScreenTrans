@@ -77,7 +77,8 @@ class FloatingService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedSta
         const val EXTRA_RESULT_CODE = "EXTRA_RESULT_CODE"
         const val EXTRA_RESULT_DATA = "EXTRA_RESULT_DATA"
         private const val NOTIFICATION_ID = 101
-        private const val CHANNEL_ID = "ScreenTransService"
+        private const val LEGACY_CHANNEL_ID = "ScreenTransService"
+        private const val CHANNEL_ID = "ScreenTransServiceSilent"
 
         private val _isRunning = kotlinx.coroutines.flow.MutableStateFlow(value = false)
         val isRunning: kotlinx.coroutines.flow.StateFlow<Boolean> = _isRunning
@@ -492,10 +493,15 @@ class FloatingService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedSta
     }
 
     private fun createNotificationChannel() {
-        val serviceChannel = NotificationChannel(
-            CHANNEL_ID, "Screen Translation Service", NotificationManager.IMPORTANCE_LOW
-        )
         val manager = getSystemService(NotificationManager::class.java)
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+        val serviceChannel = NotificationChannel(
+            CHANNEL_ID, "Screen Translation Service", NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+        }
         manager.createNotificationChannel(serviceChannel)
     }
 
@@ -507,11 +513,14 @@ class FloatingService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedSta
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Screen Translation Active")
-            .setContentText("Tap the floating ball to translate")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle(getString(R.string.app_name))
+            .setSmallIcon(R.drawable.ic_translate_24)
             .setContentIntent(pendingIntent)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .build()
     }
 

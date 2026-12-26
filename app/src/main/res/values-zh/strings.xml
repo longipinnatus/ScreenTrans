@@ -70,6 +70,9 @@
     <string name="pixel_thresh">像素阈值</string>
     <string name="box_thresh">检测框阈值</string>
     <string name="unclip_ratio">扩张系数</string>
+    <string name="rec_confidence_thresh">识别置信度阈值</string>
+    <string name="short_box_confidence_thresh">短文本置信度阈值</string>
+    <string name="filter_colorful_icons">过滤彩色图标 / Emoji</string>
 
     <string name="overlay_settings">叠加层设置</string>
     <string name="overlay_font">叠加层字体</string>
@@ -90,22 +93,27 @@
     <string name="show_merged_boxes">显示合并后文本框边界</string>
 
     <string name="translation_settings">翻译设置</string>
+    <string name="translation_profiles">翻译配置方案</string>
+    <string name="add_profile">新建方案</string>
+    <string name="duplicate_profile">复制方案</string>
+    <string name="rename_profile">重命名方案</string>
+    <string name="delete_profile">删除方案</string>
+    <string name="profile_name">方案名称</string>
+    <string name="translation_provider">翻译接口</string>
+    <string name="provider_llm">大模型 API</string>
+    <string name="provider_google">谷歌翻译</string>
+    <string name="provider_google_desc">使用免费的 Google 翻译接口，无需 API Key（需网络可访问 Google）。</string>
     <string name="base_url">API 地址 (Base URL)</string>
     <string name="api_key">API 密钥</string>
     <string name="model_name">模型名称</string>
     <string name="target_language">目标语言</string>
     <string name="system_prompt">系统提示词</string>
     <string name="background_info">背景信息</string>
+    <string name="glossary">术语表</string>
+    <string name="glossary_placeholder">每行一条，例如：刀ミュ = 刀剑乱舞音乐剧</string>
     <string name="enable_streaming">启用流式输出</string>
     <string name="force_json">强制返回 JSON</string>
     <string name="custom_params">自定义 API 参数 (JSON)</string>
-
-    <string name="pricing_title">模型价格 (每百万 tokens)</string>
-    <string name="currency_symbol">货币符号</string>
-    <string name="currency_custom">自定义</string>
-    <string name="input_cached">输入 (命中缓存)</string>
-    <string name="input_uncached">输入 (未命中缓存)</string>
-    <string name="output_price">输出</string>
 
     <string name="select_target_lang">选择目标语言</string>
     <string name="lang_manual">语言名称 (可手动输入)</string>
@@ -139,7 +147,6 @@
     <string name="stats_range_today">今日</string>
     <string name="stats_range_month">本月</string>
     <string name="stats_range_all">累计</string>
-    <string name="estimated_cost">预计费用</string>
     <string name="total_tokens">总 Token 数</string>
     <string name="prompt_tokens">输入 Token 数</string>
     <string name="completion_tokens">输出 Token 数</string>

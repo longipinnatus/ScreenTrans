@@ -15,13 +15,13 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.longipinnatus.screentrans.ui.theme.ScreenTransTheme
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.util.Locale
 
 class StatisticsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,8 +38,6 @@ class StatisticsActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatisticsScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
-    
     // Refresh stats when the screen is shown or resumed
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -53,9 +51,6 @@ fun StatisticsScreen(onBack: () -> Unit) {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
-
-    val preferenceManager = remember(context) { PreferenceManager(context) }
-    val settings by preferenceManager.settingsData.collectAsStateWithLifecycle()
 
     val ranges = TokenStatsManager.StatsRange.entries.toTypedArray()
     val scope = rememberCoroutineScope()
@@ -115,20 +110,15 @@ fun StatisticsScreen(onBack: () -> Unit) {
                     TokenStatsManager.StatsRange.ALL_TIME -> TokenStatsManager.allTimeStats
                 }
                 
-                StatsContent(stats = currentStats, settings = settings)
+                StatsContent(stats = currentStats)
             }
     }
 }
 
-@Composable
-fun StatsContent(stats: TokenStats, settings: AppSettings.SettingsData?) {
-    val cost = if (settings != null) {
-        val inputCachedCost = (stats.cacheHitTokens.toDouble() / 1_000_000.0) * settings.priceInputCached
-        val inputUncachedCost = (stats.cacheMissTokens.toDouble() / 1_000_000.0) * settings.priceInputUncached
-        val outputCost = (stats.completionTokens.toDouble() / 1_000_000.0) * settings.priceOutput
-        inputCachedCost + inputUncachedCost + outputCost
-    } else 0.0
+private fun formatTokenCount(count: Long): String = NumberFormat.getIntegerInstance(Locale.US).format(count)
 
+@Composable
+fun StatsContent(stats: TokenStats) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -136,33 +126,25 @@ fun StatsContent(stats: TokenStats, settings: AppSettings.SettingsData?) {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (cost > 0) {
-            StatCard(
-                title = stringResource(R.string.estimated_cost),
-                value = String.format(java.util.Locale.US, "%s %.4f", settings?.currencySymbol ?: "¥", cost),
-                color = androidx.compose.ui.graphics.Color(0xFF4CAF50) // Green
-            )
-        }
-
         StatCard(
             title = stringResource(R.string.total_tokens),
-            value = stats.totalTokens.toString(),
+            value = formatTokenCount(stats.totalTokens),
             color = MaterialTheme.colorScheme.primary
         )
 
         StatCard(
             title = stringResource(R.string.prompt_tokens),
-            value = stats.promptTokens.toString(),
+            value = formatTokenCount(stats.promptTokens),
             color = MaterialTheme.colorScheme.tertiary,
             subItems = listOf(
-                stringResource(R.string.cache_hit) to stats.cacheHitTokens.toString(),
-                stringResource(R.string.cache_miss) to stats.cacheMissTokens.toString()
+                stringResource(R.string.cache_hit) to formatTokenCount(stats.cacheHitTokens),
+                stringResource(R.string.cache_miss) to formatTokenCount(stats.cacheMissTokens)
             )
         )
 
         StatCard(
             title = stringResource(R.string.completion_tokens),
-            value = stats.completionTokens.toString(),
+            value = formatTokenCount(stats.completionTokens),
             color = MaterialTheme.colorScheme.secondary
         )
     }

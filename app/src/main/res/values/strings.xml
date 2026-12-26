@@ -69,6 +69,9 @@
     <string name="pixel_thresh">Pixel Threshold</string>
     <string name="box_thresh">Box Threshold</string>
     <string name="unclip_ratio">Unclip Ratio</string>
+    <string name="rec_confidence_thresh">Recognition Confidence Threshold</string>
+    <string name="short_box_confidence_thresh">Short Text Confidence Threshold</string>
+    <string name="filter_colorful_icons">Filter Colorful Icons / Emoji</string>
 
     <string name="overlay_settings">Overlay Settings</string>
     <string name="overlay_font">Overlay Font</string>
@@ -89,22 +92,27 @@
     <string name="show_merged_boxes">Show Merged Boxes</string>
 
     <string name="translation_settings">Translation Settings</string>
+    <string name="translation_profiles">Translation Profiles</string>
+    <string name="add_profile">New Profile</string>
+    <string name="duplicate_profile">Duplicate Profile</string>
+    <string name="rename_profile">Rename Profile</string>
+    <string name="delete_profile">Delete Profile</string>
+    <string name="profile_name">Profile Name</string>
+    <string name="translation_provider">Translation Provider</string>
+    <string name="provider_llm">LLM API</string>
+    <string name="provider_google">Google</string>
+    <string name="provider_google_desc">Uses the free Google Translate endpoint. No API key required (requires network access to Google).</string>
     <string name="base_url">Base URL</string>
     <string name="api_key">API Key</string>
     <string name="model_name">Model Name</string>
     <string name="target_language">Target Language</string>
     <string name="system_prompt">System Prompt</string>
     <string name="background_info">Background Info</string>
+    <string name="glossary">Glossary</string>
+    <string name="glossary_placeholder">One term per line, e.g. 刀ミュ = 刀剑乱舞音乐剧</string>
     <string name="enable_streaming">Enable Streaming Response</string>
     <string name="force_json">Force JSON Response</string>
     <string name="custom_params">Custom API Parameters (JSON)</string>
-
-    <string name="pricing_title">Model Pricing (per 1M tokens)</string>
-    <string name="currency_symbol">Currency Symbol</string>
-    <string name="currency_custom">Custom</string>
-    <string name="input_cached">Input (Cache Hit)</string>
-    <string name="input_uncached">Input (Cache Miss)</string>
-    <string name="output_price">Output</string>
 
     <string name="select_target_lang">Select Target Language</string>
     <string name="lang_manual">Language Name (Manual)</string>
@@ -138,7 +146,6 @@
     <string name="stats_range_today">Today</string>
     <string name="stats_range_month">Month</string>
     <string name="stats_range_all">All Time</string>
-    <string name="estimated_cost">Estimated Cost</string>
     <string name="total_tokens">Total Tokens</string>
     <string name="prompt_tokens">Prompt Tokens</string>
     <string name="completion_tokens">Completion Tokens</string>

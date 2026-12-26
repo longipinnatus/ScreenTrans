@@ -70,7 +70,12 @@ class OverlayView @JvmOverloads constructor(
         strokeWidth = 2f
     }
 
+    init {
+        normalizeBlockFontSizes(textBlocks)
+    }
+
     fun updateData(newTextBlocks: List<TextBlock>) {
+        normalizeBlockFontSizes(newTextBlocks)
         this.textBlocks = newTextBlocks.toList()
         invalidate()
     }
@@ -175,25 +180,28 @@ class OverlayView @JvmOverloads constructor(
             }
         }
 
-        // 1. Set font size based on median box height
+        // 1. Start from the screen-normalized base font size
         val medianBoxHeight = block.lines.map { it.bounds.height().toFloat() }.median()
-        textPaint.textSize = block.sourceTextFontSize.takeIf { it > 0f } ?: medianBoxHeight.coerceAtLeast(12f)
-
+        val baseFontSize = block.sourceTextFontSize.takeIf { it > 0f }
+            ?: estimateBlockBaseFontSize(block)
         val fm = Paint.FontMetrics()
 
-        // 2. Calculate original line distance to maintain it during scaling
+        // 2. Calculate original line distance (only for multi-line blocks)
         val originalLinesMedianDist = block.lines
             .zipWithNext { a, b -> (b.bounds.top - a.bounds.top).toFloat() }
             .filter { it > 0 }
             .ifEmpty { null }
             ?.median()
 
-        fun buildLayout(): StaticLayout {
+        fun buildLayoutForSize(size: Float): StaticLayout {
+            textPaint.textSize = size
             textPaint.getFontMetrics(fm)
             val currentFontHeight = fm.descent - fm.ascent
-            val spacingAdd = originalLinesMedianDist?.let { it - currentFontHeight} ?: 0f
+            val spacingAdd = originalLinesMedianDist
+                ?.let { (it - currentFontHeight).coerceAtLeast(0f) }
+                ?: 0f
 
-            return StaticLayout.Builder.obtain(text, 0, text.length, textPaint, targetWidth.toInt())
+            return StaticLayout.Builder.obtain(text, 0, text.length, textPaint, targetWidth.toInt().coerceAtLeast(1))
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                 .setLineSpacing(spacingAdd, 1.0f)
                 .setIncludePad(false)
@@ -201,33 +209,40 @@ class OverlayView @JvmOverloads constructor(
                 .build()
         }
 
-        var layout = buildLayout()
-
-        // 3. Scaling strategy: shrink text if it wraps more than expected or exceeds target height
-        val expectedLineCount = block.lines.size
-        do {
-            if (textPaint.textSize <= 12f) break
+        fun fitsInTarget(layout: StaticLayout): Boolean {
             textPaint.getFontMetrics(fm)
             val contentHeight = layout.getLineBaseline(layout.lineCount - 1) + fm.descent
-            val shouldShrink = layout.lineCount > expectedLineCount || contentHeight > targetHeight * 1.05f
-            if (shouldShrink) {
-                textPaint.textSize -= 0.5f
-                layout = buildLayout()
+            return contentHeight <= targetHeight * HEIGHT_OVERFLOW_TOLERANCE
+        }
+
+        // 3. Fit text via binary search only when the base size overflows
+        var layout = buildLayoutForSize(baseFontSize)
+        if (!fitsInTarget(layout) && baseFontSize > MIN_FONT_SIZE) {
+            var low = MIN_FONT_SIZE
+            var high = baseFontSize
+            var bestLayout = buildLayoutForSize(low)
+            repeat(BINARY_SEARCH_STEPS) {
+                val mid = (low + high) / 2f
+                val candidate = buildLayoutForSize(mid)
+                if (fitsInTarget(candidate)) {
+                    bestLayout = candidate
+                    low = mid
+                } else {
+                    high = mid
+                }
             }
-        } while (shouldShrink)
+            textPaint.textSize = low
+            layout = bestLayout
+        }
 
         textPaint.getFontMetrics(fm)
         val finalFontHeight = fm.descent - fm.ascent
-
-        if (block.sourceTextFontSize == 0f) {
-            block.sourceTextFontSize = textPaint.textSize
-        }
 
         val finalWidth = max(targetWidth, (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f)
         val finalHeight = max(targetHeight, layout.getLineBaseline(layout.lineCount - 1) + fm.descent)
 
         // 4. Calculate vertical offset to center the font in the box height
-        val verticalOffset = (medianBoxHeight - finalFontHeight) / 2f
+        val verticalOffset = ((medianBoxHeight - finalFontHeight) / 2f).coerceAtLeast(0f)
 
         val drawRect = RectF(left, top, left + finalWidth, top + finalHeight)
 
@@ -265,9 +280,10 @@ class OverlayView @JvmOverloads constructor(
             }
         }
 
-        // Prioritize median column width for font size
+        // Start from the screen-normalized base font size
         val medianColWidth = block.lines.map { it.bounds.width().toFloat() }.median()
-        var bestTextSize = if (block.sourceTextFontSize > 0f) block.sourceTextFontSize else medianColWidth.coerceAtLeast(12f)
+        var bestTextSize = block.sourceTextFontSize.takeIf { it > 0f }
+            ?: estimateBlockBaseFontSize(block)
         textPaint.textSize = bestTextSize
 
         // Calculate column spacing multiplier from original lines
@@ -302,15 +318,24 @@ class OverlayView @JvmOverloads constructor(
         var columnGroups = layoutVertical(bestTextSize)
         val colWidth = bestTextSize * colSpacingMulti
 
-        // Adjust vertical layout to match the original width
-        if (columnGroups.size * colWidth > targetWidth * 1.1f) {
-            while (columnGroups.size * (bestTextSize * colSpacingMulti) > targetWidth * 1.1f && bestTextSize > 12f) {
-                bestTextSize -= 0.5f
-                columnGroups = layoutVertical(bestTextSize)
+        // Fit vertical layout via binary search only when overflowing target width
+        if (columnGroups.size * colWidth > targetWidth * VERTICAL_WIDTH_OVERFLOW_TOLERANCE && bestTextSize > MIN_FONT_SIZE) {
+            var low = MIN_FONT_SIZE
+            var high = bestTextSize
+            var bestGroups = layoutVertical(low)
+            repeat(BINARY_SEARCH_STEPS) {
+                val mid = (low + high) / 2f
+                val candidate = layoutVertical(mid)
+                if (candidate.size * (mid * colSpacingMulti) <= targetWidth * VERTICAL_WIDTH_OVERFLOW_TOLERANCE) {
+                    bestGroups = candidate
+                    low = mid
+                } else {
+                    high = mid
+                }
             }
-        }
-        if (block.sourceTextFontSize == 0f) {
-            block.sourceTextFontSize = bestTextSize
+            bestTextSize = low
+            textPaint.textSize = bestTextSize
+            columnGroups = bestGroups
         }
 
         val finalColWidth = bestTextSize * colSpacingMulti
@@ -366,7 +391,8 @@ class OverlayView @JvmOverloads constructor(
         val currentTime = System.currentTimeMillis()
 
         // Explicit check: whether in "streaming translation" mode that requires cumulative budget
-        val isStreamingFlow = settings.enableStreaming && !settings.ocrOnly
+        val activeProfile = settings.activeProfile
+        val isStreamingFlow = activeProfile.provider == AppSettings.PROVIDER_LLM && activeProfile.enableStreaming && !settings.ocrOnly
 
         val deadline = if (isStreamingFlow && streamingDeadline > 0) {
             // Already have a streaming cumulative budget, use that timestamp
@@ -395,5 +421,67 @@ class OverlayView @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "OverlayView"
+        private const val MIN_FONT_SIZE = 12f
+        private const val FALLBACK_BOX_SIZE_RATIO = 0.82f
+        private const val FONT_CLUSTER_TOLERANCE_RATIO = 1.22f
+        private const val HEIGHT_OVERFLOW_TOLERANCE = 1.08f
+        private const val VERTICAL_WIDTH_OVERFLOW_TOLERANCE = 1.1f
+        private const val BINARY_SEARCH_STEPS = 8
+
+        internal fun estimateBlockBaseFontSize(block: TextBlock): Float {
+            val lineSizes = block.lines.map { line ->
+                if (line.tightGlyphSize > 0f) {
+                    line.tightGlyphSize
+                } else {
+                    val extent = if (block.isVertical) line.bounds.width() else line.bounds.height()
+                    extent * FALLBACK_BOX_SIZE_RATIO
+                }
+            }.sorted()
+
+            if (lineSizes.isEmpty()) return MIN_FONT_SIZE
+            val mid = lineSizes.size / 2
+            val median = if (lineSizes.size % 2 == 0) {
+                (lineSizes[mid - 1] + lineSizes[mid]) / 2f
+            } else {
+                lineSizes[mid]
+            }
+            return median.coerceAtLeast(MIN_FONT_SIZE)
+        }
+
+        internal fun normalizeBlockFontSizes(blocks: List<TextBlock>) {
+            if (blocks.isEmpty()) return
+
+            blocks.groupBy { it.isVertical }.values.forEach { sameOrientBlocks ->
+                val entries = sameOrientBlocks
+                    .map { it to estimateBlockBaseFontSize(it) }
+                    .sortedBy { it.second }
+
+                val clusters = mutableListOf<MutableList<Pair<TextBlock, Float>>>()
+                for (entry in entries) {
+                    val lastCluster = clusters.lastOrNull()
+                    if (lastCluster != null && entry.second <= lastCluster.first().second * FONT_CLUSTER_TOLERANCE_RATIO) {
+                        lastCluster.add(entry)
+                    } else {
+                        clusters.add(mutableListOf(entry))
+                    }
+                }
+
+                for (cluster in clusters) {
+                    val weightedSamples = cluster.flatMap { (block, size) ->
+                        List(block.lines.size.coerceAtLeast(1)) { size }
+                    }.sorted()
+                    val mid = weightedSamples.size / 2
+                    val unifiedSize = if (weightedSamples.size % 2 == 0) {
+                        (weightedSamples[mid - 1] + weightedSamples[mid]) / 2f
+                    } else {
+                        weightedSamples[mid]
+                    }.coerceAtLeast(MIN_FONT_SIZE)
+
+                    cluster.forEach { (block, _) ->
+                        block.sourceTextFontSize = unifiedSize
+                    }
+                }
+            }
+        }
     }
 }

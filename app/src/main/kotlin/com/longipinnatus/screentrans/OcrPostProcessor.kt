@@ -1,5 +1,6 @@
 package com.longipinnatus.screentrans
 
+import android.graphics.Color
 import android.graphics.Rect
 import android.util.Log
 import kotlin.math.abs
@@ -9,15 +10,26 @@ import kotlin.math.min
 object OcrPostProcessor {
     private const val TAG = "OcrPostProcessor"
 
-    // Thresholds for merging elements
+    // Thresholds for merging elements into lines
     private const val ELEMENTS_OVERLAP_RATIO = 0.6f
     private const val ELEMENTS_GAP_RATIO = 1.2f
-    // Thresholds for merging lines
+    private const val ELEMENTS_MAX_SIZE_RATIO = 2.0f
+    private const val ELEMENTS_MAX_COLOR_DIST = 180
+
+    // Thresholds for merging lines into blocks
     private const val LINES_OVERLAP_RATIO = 0.5f
     private const val LINES_MAX_GAP_RATIO = 1.3f
-    // Thresholds for adding line break
-    private const val HARD_BREAK_RATIO = 3.0f
+    private const val LINES_MAX_SIZE_RATIO = 1.8f
+    private const val LINES_MAX_SAME_ROW_OVERLAP_RATIO = 0.4f
+
+    // Thresholds for inserting line breaks within a block
+    private const val HARD_BREAK_PUNCTUATION_RATIO = 2.0f
+    private const val HARD_BREAK_PLAIN_RATIO = 4.5f
     private const val INDENT_RATIO = 2.5f
+
+    private val SENTENCE_END_CHARS = setOf(
+        '。', '！', '？', '!', '?', '.', '…', '）', ')', '」', '』', '】', ']', '”', '"', '’'
+    )
 
     fun process(elements: List<TextElement>, settings: AppSettings.SettingsData): List<TextBlock> {
         val copiedElements = elements.map { it.copy() }
@@ -76,44 +88,48 @@ object OcrPostProcessor {
     private fun mergeToLines(elements: List<TextElement>): List<TextLine> {
         if (elements.isEmpty()) return emptyList()
 
-        val sorted = elements.sortedWith { e1, e2 ->
-            if (e1.isVertical != e2.isVertical) {
-                e1.isVertical.compareTo(e2.isVertical)
-            } else if (e1.isVertical) {
-                if (abs(e1.bounds.centerX() - e2.bounds.centerX()) < (e1.bounds.width() + e2.bounds.width()) / 4) {
-                    e1.bounds.top.compareTo(e2.bounds.top)
-                } else {
-                    e2.bounds.right.compareTo(e1.bounds.right)
-                }
-            } else {
-                if (abs(e1.bounds.centerY() - e2.bounds.centerY()) < (e1.bounds.height() + e2.bounds.height()) / 4) {
-                    e1.bounds.left.compareTo(e2.bounds.left)
-                } else {
-                    e1.bounds.top.compareTo(e2.bounds.top)
-                }
-            }
-        }
+        val sorted = elements.sortedWith(
+            compareBy<TextElement> { it.isVertical }
+                .thenBy { if (it.isVertical) -it.bounds.right else it.bounds.top }
+                .thenBy { if (it.isVertical) it.bounds.top else it.bounds.left }
+        )
 
         return sorted.groupAndMerge(::shouldMergeElements, ::mergeElements)
     }
 
+    private fun isColorCompatible(c1: Int?, c2: Int?): Boolean {
+        if (c1 == null || c2 == null) return true
+        val dist = abs(Color.red(c1) - Color.red(c2)) +
+            abs(Color.green(c1) - Color.green(c2)) +
+            abs(Color.blue(c1) - Color.blue(c2))
+        return dist <= ELEMENTS_MAX_COLOR_DIST
+    }
+
     private fun shouldMergeElements(a: TextElement, b: TextElement): Boolean {
         if (a.isVertical != b.isVertical) return false
+        if (!isColorCompatible(a.textColor, b.textColor)) return false
         val r1 = a.bounds
         val r2 = b.bounds
-        val avgColW = (r1.width() + r2.width()) / 2f
-        val avgRowH = (r1.height() + r2.height()) / 2f
 
         if (a.isVertical) {
+            val minW = min(r1.width(), r2.width()).toFloat()
+            val maxW = max(r1.width(), r2.width()).toFloat()
+            if (minW <= 0f || maxW / minW > ELEMENTS_MAX_SIZE_RATIO) return false
+
+            val avgColW = (r1.width() + r2.width()) / 2f
             val hOverlap = max(0, min(r1.right, r2.right) - max(r1.left, r2.left))
             val vGap = if (r1.top < r2.top) r2.top - r1.bottom else r1.top - r2.bottom
-            if (hOverlap > avgColW * ELEMENTS_OVERLAP_RATIO && vGap < avgColW * ELEMENTS_GAP_RATIO) return true
+            return hOverlap > minW * ELEMENTS_OVERLAP_RATIO && vGap < avgColW * ELEMENTS_GAP_RATIO
         } else {
+            val minH = min(r1.height(), r2.height()).toFloat()
+            val maxH = max(r1.height(), r2.height()).toFloat()
+            if (minH <= 0f || maxH / minH > ELEMENTS_MAX_SIZE_RATIO) return false
+
+            val avgRowH = (r1.height() + r2.height()) / 2f
             val vOverlap = max(0, min(r1.bottom, r2.bottom) - max(r1.top, r2.top))
             val hGap = if (r1.left < r2.left) r2.left - r1.right else r1.left - r2.right
-            if (vOverlap > avgRowH * ELEMENTS_OVERLAP_RATIO && hGap < avgRowH * ELEMENTS_GAP_RATIO) return true
+            return vOverlap > minH * ELEMENTS_OVERLAP_RATIO && hGap < avgRowH * ELEMENTS_GAP_RATIO
         }
-        return false
     }
 
     private fun mergeElements(elements: List<TextElement>): TextLine {
@@ -132,6 +148,16 @@ object OcrPostProcessor {
             ColorInfo(it.textColor, it.backgroundColor, it.colorWeight)
         })
 
+        val validGlyphSizes = sortedElements.map { it.tightGlyphSize }.filter { it > 0f }.sorted()
+        val lineGlyphSize = if (validGlyphSizes.isNotEmpty()) {
+            val mid = validGlyphSizes.size / 2
+            if (validGlyphSizes.size % 2 == 0) {
+                (validGlyphSizes[mid - 1] + validGlyphSizes[mid]) / 2f
+            } else {
+                validGlyphSizes[mid]
+            }
+        } else 0f
+
         return TextLine(
             sortedElements,
             text,
@@ -139,7 +165,8 @@ object OcrPostProcessor {
             isVertical,
             textColor,
             bgColor,
-            colorWeight
+            colorWeight,
+            lineGlyphSize
         )
     }
 
@@ -152,31 +179,78 @@ object OcrPostProcessor {
         if (a.isVertical != b.isVertical) return false
         val r1 = a.bounds
         val r2 = b.bounds
-        val avgColW = (r1.width() + r2.width()) / 2f
-        val avgRowH = (r1.height() + r2.height()) / 2f
 
         if (a.isVertical) {
+            val minW = min(r1.width(), r2.width()).toFloat()
+            val maxW = max(r1.width(), r2.width()).toFloat()
+            if (minW <= 0f || maxW / minW > LINES_MAX_SIZE_RATIO) return false
+
+            val hOverlap = max(0, min(r1.right, r2.right) - max(r1.left, r2.left))
+            if (hOverlap > minW * LINES_MAX_SAME_ROW_OVERLAP_RATIO) return false
+
+            val avgColW = (r1.width() + r2.width()) / 2f
             val vOverlap = max(0, min(r1.bottom, r2.bottom) - max(r1.top, r2.top))
             val hGap = if (r1.left < r2.left) r2.left - r1.right else r1.left - r2.right
-            if (vOverlap > min(r1.height(), r2.height()) * LINES_OVERLAP_RATIO && hGap < avgColW * LINES_MAX_GAP_RATIO) return true
+            return vOverlap > min(r1.height(), r2.height()) * LINES_OVERLAP_RATIO && hGap < avgColW * LINES_MAX_GAP_RATIO
         } else {
+            val minH = min(r1.height(), r2.height()).toFloat()
+            val maxH = max(r1.height(), r2.height()).toFloat()
+            if (minH <= 0f || maxH / minH > LINES_MAX_SIZE_RATIO) return false
+
+            val vOverlap = max(0, min(r1.bottom, r2.bottom) - max(r1.top, r2.top))
+            if (vOverlap > minH * LINES_MAX_SAME_ROW_OVERLAP_RATIO) return false
+
+            val avgRowH = (r1.height() + r2.height()) / 2f
             val hOverlap = max(0, min(r1.right, r2.right) - max(r1.left, r2.left))
             val vGap = if (r1.top < r2.top) r2.top - r1.bottom else r1.top - r2.bottom
-            if (hOverlap > min(r1.width(), r2.width()) * LINES_OVERLAP_RATIO && vGap < avgRowH * LINES_MAX_GAP_RATIO) return true
+            return hOverlap > min(r1.width(), r2.width()) * LINES_OVERLAP_RATIO && vGap < avgRowH * LINES_MAX_GAP_RATIO
         }
-        return false
+    }
+
+    private fun consolidateSameRowLines(lines: List<TextLine>, isVertical: Boolean): List<TextLine> {
+        val ordered = lines.sortedWith(
+            if (isVertical) {
+                compareByDescending<TextLine> { it.bounds.left }.thenBy { it.bounds.top }
+            } else {
+                compareBy<TextLine> { it.bounds.top }.thenBy { it.bounds.left }
+            }
+        )
+
+        val rows = mutableListOf<MutableList<TextLine>>()
+        for (line in ordered) {
+            val matchingRow = rows.lastOrNull()?.takeIf { row ->
+                val refBounds = Rect().apply { row.forEach { union(it.bounds) } }
+                if (isVertical) {
+                    val minW = min(refBounds.width(), line.bounds.width()).toFloat()
+                    val hOverlap = max(0, min(refBounds.right, line.bounds.right) - max(refBounds.left, line.bounds.left))
+                    minW > 0f && hOverlap > minW * LINES_MAX_SAME_ROW_OVERLAP_RATIO
+                } else {
+                    val minH = min(refBounds.height(), line.bounds.height()).toFloat()
+                    val vOverlap = max(0, min(refBounds.bottom, line.bounds.bottom) - max(refBounds.top, line.bounds.top))
+                    minH > 0f && vOverlap > minH * LINES_MAX_SAME_ROW_OVERLAP_RATIO
+                }
+            }
+            if (matchingRow != null) {
+                matchingRow.add(line)
+            } else {
+                rows.add(mutableListOf(line))
+            }
+        }
+
+        return rows.map { row ->
+            if (row.size == 1) row[0] else mergeElements(row.flatMap { it.elements })
+        }
     }
 
     private fun mergeLines(lines: List<TextLine>): TextBlock {
         if (lines.size == 1) return lines[0].toTextBlock()
         val first = lines[0]
         val isVertical = first.isVertical
-        val bounds = Rect()
-        lines.forEach { bounds.union(it.bounds) }
+        val sortedLines = consolidateSameRowLines(lines, isVertical)
+        if (sortedLines.size == 1) return sortedLines[0].toTextBlock()
 
-        val sortedLines = lines.sortedBy {
-            if (isVertical) -it.bounds.left else it.bounds.top
-        }
+        val bounds = Rect()
+        sortedLines.forEach { bounds.union(it.bounds) }
 
         val textBuilder = StringBuilder()
         for (i in 0 until sortedLines.size - 1) {
@@ -184,9 +258,12 @@ object OcrPostProcessor {
             val next = sortedLines[i + 1]
             textBuilder.append(current.text)
 
+            val endsWithSentencePunct = current.text.trimEnd().lastOrNull() in SENTENCE_END_CHARS
+            val hardBreakRatio = if (endsWithSentencePunct) HARD_BREAK_PUNCTUATION_RATIO else HARD_BREAK_PLAIN_RATIO
+
             val sep = if (isVertical) {
                 val avgW = (current.bounds.width() + next.bounds.width()) / 2f
-                val isHardBreak = current.bounds.bottom < bounds.bottom - avgW * HARD_BREAK_RATIO
+                val isHardBreak = current.bounds.bottom < bounds.bottom - avgW * hardBreakRatio
                 val isIndent = next.bounds.top > current.bounds.top + avgW * INDENT_RATIO
                 when {
                     isHardBreak || isIndent -> "\n"
@@ -195,7 +272,7 @@ object OcrPostProcessor {
                 }
             } else {
                 val avgH = (current.bounds.height() + next.bounds.height()) / 2f
-                val isHardBreak = current.bounds.right < bounds.right - avgH * HARD_BREAK_RATIO
+                val isHardBreak = current.bounds.right < bounds.right - avgH * hardBreakRatio
                 val isIndent = next.bounds.left > current.bounds.left + avgH * INDENT_RATIO
                 when {
                     isHardBreak || isIndent -> "\n"
@@ -207,7 +284,7 @@ object OcrPostProcessor {
         }
         textBuilder.append(sortedLines.last().text)
 
-        val (textColor, bgColor, colorWeight) = resolveDominantColor(lines.map {
+        val (textColor, bgColor, colorWeight) = resolveDominantColor(sortedLines.map {
             ColorInfo(it.textColor, it.backgroundColor, it.colorWeight)
         })
 

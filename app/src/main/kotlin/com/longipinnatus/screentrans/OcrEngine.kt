@@ -17,12 +17,41 @@ import java.util.Collections
 import java.util.LinkedList
 import java.util.Queue
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 object OcrEngine {
     private const val TAG = "OcrEngine"
+
+    // CTC recognition confidence thresholds
+    private const val SHORT_BOX_MAX_LENGTH = 3
+
+    // Tight glyph size estimation thresholds
+    private const val TIGHT_ROW_MIN_SHARE = 0.08f
+    private const val TIGHT_MIN_BOX_RATIO = 0.65f
+    private const val TIGHT_MAX_BOX_RATIO = 1.0f
+    private const val INK_TO_EM_SCALE = 1.08f
+    private const val FALLBACK_GLYPH_BOX_RATIO = 0.82f
+    private const val CJK_CHAR_WIDTH_SCALE = 1.0f
+    private const val ASCII_CHAR_WEIGHT = 0.55f
+    private const val MIN_CHAR_WEIGHT_FOR_WIDTH_EST = 4f
+    // Colorful icon / emoji heuristic thresholds
+    private const val ICON_MAX_ASPECT_RATIO = 2.2f
+    private const val ICON_MAX_TEXT_LENGTH = 3
+    private const val FOREGROUND_COLOR_DIST_THRESH = 120
+    private const val ICON_MIN_SATURATION = 0.35f
+    private const val ICON_MIN_VALUE = 0.25f
+    private const val ICON_HUE_BINS = 12
+    private const val ICON_MIN_BIN_SHARE = 0.03f
+    private const val ICON_MIN_DISTINCT_HUE_BINS = 3
+    private const val ICON_MIN_CHROMATIC_RATIO = 0.25f
+
+    internal data class RecognitionResult(
+        val text: String,
+        val confidence: Float
+    )
     private var ortEnv: OrtEnvironment? = null
     private var detSession: OrtSession? = null
     private var recSession: OrtSession? = null
@@ -111,7 +140,14 @@ object OcrEngine {
             }
             
             val cropped = cropAndRescale(bitmap, box)
-            val colors = extractColors(cropped)
+            val cropWidth = cropped.width
+            val cropHeight = cropped.height
+            val cropPixels = IntArray(cropWidth * cropHeight).also {
+                if (cropWidth > 0 && cropHeight > 0) {
+                    cropped.getPixels(it, 0, cropWidth, 0, 0, cropWidth, cropHeight)
+                }
+            }
+            val colors = extractColors(cropPixels, cropWidth, cropHeight)
             val finalInput = if (isVert) {
                 val rotated = rotateBitmap(cropped)
                 if (rotated !== cropped && cropped !== bitmap) cropped.recycle()
@@ -120,21 +156,48 @@ object OcrEngine {
                 cropped
             }
 
-            val text = recognize(finalInput).trim()
+            val recResult = recognize(finalInput, settings.recConfidenceThresh)
             if (finalInput !== bitmap) finalInput.recycle()
 
-            if (text.isNotEmpty()) {
-                results.add(
-                    TextElement(
-                        text = text,
-                        bounds = box,
-                        isVertical = isVert,
-                        textColor = colors.first,
-                        backgroundColor = colors.second,
-                        colorWeight = text.length
-                    )
-                )
+            val text = recResult.text.trim()
+            if (text.isEmpty()) continue
+
+            val minConfidence = if (text.length <= SHORT_BOX_MAX_LENGTH) {
+                settings.shortBoxConfidenceThresh
+            } else {
+                settings.recConfidenceThresh
             }
+            if (minConfidence > 0f && recResult.confidence < minConfidence) {
+                Log.d(TAG, "Filtered low-confidence box: text='$text', conf=${recResult.confidence}, bounds=$box")
+                continue
+            }
+
+            if (settings.filterColorfulIcons && isLikelyColorfulIcon(cropPixels, colors.second, cropWidth, cropHeight, text.length)) {
+                Log.d(TAG, "Filtered colorful icon/emoji box: text='$text', bounds=$box")
+                continue
+            }
+
+            val tightGlyphSize = estimateTightGlyphSize(
+                pixels = cropPixels,
+                bgColor = colors.second,
+                width = cropWidth,
+                height = cropHeight,
+                isVertical = isVert,
+                text = text
+            )
+
+            results.add(
+                TextElement(
+                    text = text,
+                    bounds = box,
+                    isVertical = isVert,
+                    textColor = colors.first,
+                    backgroundColor = colors.second,
+                    colorWeight = text.length,
+                    confidence = recResult.confidence,
+                    tightGlyphSize = tightGlyphSize
+                )
+            )
         }
         return results
     }
@@ -240,16 +303,16 @@ object OcrEngine {
                                     val boxH = (maxI - minI).toFloat()
                                     val offset = (boxW * boxH * settings.unclipRatio) / (2 * (boxW + boxH))
                                     
-                                    val left = ((minJ - offset) * scaleX).toInt()
-                                    val top = ((minI - offset) * scaleY).toInt()
-                                    val right = ((maxJ + offset) * scaleX).toInt()
-                                    val bottom = ((maxI + offset) * scaleY).toInt()
+                                    val maxW = (data.width * scaleX).roundToInt()
+                                    val maxH = (data.height * scaleY).roundToInt()
+                                    val left = ((minJ - offset) * scaleX).toInt().coerceIn(0, maxW)
+                                    val top = ((minI - offset) * scaleY).toInt().coerceIn(0, maxH)
+                                    val right = ((maxJ + offset) * scaleX).toInt().coerceIn(left, maxW)
+                                    val bottom = ((maxI + offset) * scaleY).toInt().coerceIn(top, maxH)
 
-                                    if (left < 0 || top < 0 || right > (data.width * scaleX) || bottom > (data.height * scaleY)) {
-                                        Log.w(TAG, "extractBoxes: Box out of bounds")
+                                    if (right > left && bottom > top) {
+                                        boxes.add(Rect(left, top, right, bottom))
                                     }
-
-                                    boxes.add(Rect(left, top, right, bottom))
                                 }
                             }
                         }
@@ -262,9 +325,9 @@ object OcrEngine {
         return boxes
     }
 
-    private fun recognize(bitmap: Bitmap): String {
-        val env = ortEnv ?: return ""
-        val rec = recSession ?: return ""
+    private fun recognize(bitmap: Bitmap, edgeCharMinConfidence: Float): RecognitionResult {
+        val env = ortEnv ?: return RecognitionResult("", 0f)
+        val rec = recSession ?: return RecognitionResult("", 0f)
         val targetH = 48
         val ratio = targetH.toFloat() / bitmap.height
         val targetW = max(targetH, (bitmap.width * ratio).toInt())
@@ -302,20 +365,7 @@ object OcrEngine {
                     val dictSize = recShape[2].toInt()
                     val outputArr = FloatArray(seqLen * dictSize)
                     outputTensor.floatBuffer.get(outputArr)
-                    val sb = StringBuilder()
-                    var lastIdx = -1
-                    for (i in 0 until seqLen) {
-                        var maxVal = -100f; var maxIdx = -1
-                        for (j in 0 until dictSize) {
-                            val v = outputArr[i * dictSize + j]
-                            if (v > maxVal) { maxVal = v; maxIdx = j }
-                        }
-                        if (maxIdx > 0 && maxIdx < alphabet.size && maxIdx != lastIdx) {
-                            sb.append(alphabet[maxIdx])
-                        }
-                        lastIdx = maxIdx
-                    }
-                    return sb.toString()
+                    return decodeCtc(outputArr, seqLen, dictSize, alphabet, edgeCharMinConfidence)
                 }
             }
         } finally {
@@ -323,13 +373,206 @@ object OcrEngine {
         }
     }
 
-    private fun extractColors(bitmap: Bitmap): Pair<Int, Int> {
-        val width = bitmap.width
-        val height = bitmap.height
-        if (width <= 0 || height <= 0) return Pair(Color.WHITE, Color.BLACK)
-        
-        val pixels = IntArray(width * height)
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+    internal fun decodeCtc(
+        outputArr: FloatArray,
+        seqLen: Int,
+        dictSize: Int,
+        alphabet: List<String>,
+        edgeCharMinConfidence: Float = 0f
+    ): RecognitionResult {
+        val tokens = mutableListOf<Pair<String, Float>>()
+        var lastIdx = -1
+
+        for (i in 0 until seqLen) {
+            val base = i * dictSize
+            var maxVal = Float.NEGATIVE_INFINITY
+            var maxIdx = -1
+            for (j in 0 until dictSize) {
+                val v = outputArr[base + j]
+                if (v > maxVal) {
+                    maxVal = v
+                    maxIdx = j
+                }
+            }
+            if (maxIdx > 0 && maxIdx < alphabet.size && maxIdx != lastIdx) {
+                val token = alphabet[maxIdx]
+                val prob = if (maxVal in 0f..1.0001f) {
+                    maxVal.coerceIn(0f, 1f)
+                } else {
+                    var expSum = 0.0
+                    for (j in 0 until dictSize) {
+                        expSum += exp((outputArr[base + j] - maxVal).toDouble())
+                    }
+                    (1.0 / expSum).toFloat()
+                }
+                tokens.add(token to prob)
+            }
+            lastIdx = maxIdx
+        }
+
+        // Trim low-confidence edge tokens (commonly caused by inline emojis or icons adjacent to text)
+        if (edgeCharMinConfidence > 0f && tokens.size > 1) {
+            while (tokens.size > 1 && tokens.first().first.isNotBlank() && tokens.first().second < edgeCharMinConfidence) {
+                tokens.removeAt(0)
+            }
+            while (tokens.size > 1 && tokens.last().first.isNotBlank() && tokens.last().second < edgeCharMinConfidence) {
+                tokens.removeAt(tokens.lastIndex)
+            }
+        }
+
+        val sb = StringBuilder()
+        var scoreSum = 0f
+        var scoreCount = 0
+        for ((token, prob) in tokens) {
+            sb.append(token)
+            if (token.isNotBlank()) {
+                scoreSum += prob
+                scoreCount++
+            }
+        }
+
+        val confidence = if (scoreCount > 0) scoreSum / scoreCount else 0f
+        return RecognitionResult(sb.toString(), confidence)
+    }
+
+    internal fun isLikelyColorfulIcon(
+        pixels: IntArray,
+        bgColor: Int,
+        width: Int,
+        height: Int,
+        textLength: Int
+    ): Boolean {
+        if (width <= 0 || height <= 0 || pixels.isEmpty()) return false
+        if (textLength > ICON_MAX_TEXT_LENGTH) return false
+
+        val aspectRatio = max(width, height).toFloat() / min(width, height).toFloat()
+        if (aspectRatio > ICON_MAX_ASPECT_RATIO) return false
+
+        val bgR = Color.red(bgColor)
+        val bgG = Color.green(bgColor)
+        val bgB = Color.blue(bgColor)
+
+        val hsv = FloatArray(3)
+        val hueBinCounts = IntArray(ICON_HUE_BINS)
+        var fgCount = 0
+        var chromaticCount = 0
+
+        for (pixel in pixels) {
+            val r = Color.red(pixel)
+            val g = Color.green(pixel)
+            val b = Color.blue(pixel)
+            val dist = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+            if (dist <= FOREGROUND_COLOR_DIST_THRESH) continue
+
+            fgCount++
+            Color.RGBToHSV(r, g, b, hsv)
+            if (hsv[1] >= ICON_MIN_SATURATION && hsv[2] >= ICON_MIN_VALUE) {
+                chromaticCount++
+                val bin = ((hsv[0] / 360f) * ICON_HUE_BINS).toInt().coerceIn(0, ICON_HUE_BINS - 1)
+                hueBinCounts[bin]++
+            }
+        }
+
+        if (fgCount == 0) return false
+        val chromaticRatio = chromaticCount.toFloat() / fgCount
+        if (chromaticRatio < ICON_MIN_CHROMATIC_RATIO) return false
+
+        val minBinPixels = (fgCount * ICON_MIN_BIN_SHARE).coerceAtLeast(1f)
+        val activeHueBins = hueBinCounts.count { it >= minBinPixels }
+        return activeHueBins >= ICON_MIN_DISTINCT_HUE_BINS
+    }
+
+    internal fun estimateTightGlyphSize(
+        pixels: IntArray,
+        bgColor: Int,
+        width: Int,
+        height: Int,
+        isVertical: Boolean,
+        text: String
+    ): Float {
+        val crossAxis = if (isVertical) width else height
+        if (width <= 0 || height <= 0 || pixels.isEmpty()) return crossAxis * FALLBACK_GLYPH_BOX_RATIO
+
+        val bgR = Color.red(bgColor)
+        val bgG = Color.green(bgColor)
+        val bgB = Color.blue(bgColor)
+
+        val crossCounts = IntArray(crossAxis)
+        val alongAxis = if (isVertical) height else width
+        val alongCounts = IntArray(alongAxis)
+
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val pixel = pixels[rowOffset + x]
+                val dist = abs(Color.red(pixel) - bgR) + abs(Color.green(pixel) - bgG) + abs(Color.blue(pixel) - bgB)
+                if (dist > FOREGROUND_COLOR_DIST_THRESH) {
+                    if (isVertical) {
+                        crossCounts[x]++
+                        alongCounts[y]++
+                    } else {
+                        crossCounts[y]++
+                        alongCounts[x]++
+                    }
+                }
+            }
+        }
+
+        val tightCross = measureActiveSpan(crossCounts)
+        val tightAlong = measureActiveSpan(alongCounts)
+        val minBound = crossAxis * TIGHT_MIN_BOX_RATIO
+        val maxBound = crossAxis * TIGHT_MAX_BOX_RATIO
+
+        val crossEstimate = if (tightCross > 0) {
+            (tightCross.toFloat() * INK_TO_EM_SCALE).coerceIn(minBound, maxBound)
+        } else {
+            crossAxis * FALLBACK_GLYPH_BOX_RATIO
+        }
+
+        // Cross-check with average character advance for CJK lines with enough characters
+        val charWeight = computeWeightedCharCount(text)
+        if (tightAlong > 0 && charWeight >= MIN_CHAR_WEIGHT_FOR_WIDTH_EST && hasCjkChar(text)) {
+            val widthEstimate = ((tightAlong.toFloat() / charWeight) * CJK_CHAR_WIDTH_SCALE)
+                .coerceIn(minBound, maxBound)
+            return (crossEstimate + widthEstimate) / 2f
+        }
+
+        return crossEstimate
+    }
+
+    private fun measureActiveSpan(counts: IntArray): Int {
+        val peak = counts.maxOrNull() ?: 0
+        if (peak <= 0) return 0
+        val minCount = max(1, (peak * TIGHT_ROW_MIN_SHARE).toInt())
+        val first = counts.indexOfFirst { it >= minCount }
+        val last = counts.indexOfLast { it >= minCount }
+        return if (first in 0..last) last - first + 1 else 0
+    }
+
+    private fun computeWeightedCharCount(text: String): Float {
+        var total = 0f
+        for (ch in text) {
+            if (ch.isWhitespace()) {
+                total += ASCII_CHAR_WEIGHT * 0.5f
+            } else if (ch.code < 0x80) {
+                total += ASCII_CHAR_WEIGHT
+            } else {
+                total += 1f
+            }
+        }
+        return total
+    }
+
+    private fun hasCjkChar(text: String): Boolean = text.any { c ->
+        val sc = Character.UnicodeScript.of(c.code)
+        sc == Character.UnicodeScript.HAN ||
+            sc == Character.UnicodeScript.HIRAGANA ||
+            sc == Character.UnicodeScript.KATAKANA ||
+            sc == Character.UnicodeScript.HANGUL
+    }
+
+    private fun extractColors(pixels: IntArray, width: Int, height: Int): Pair<Int, Int> {
+        if (width <= 0 || height <= 0 || pixels.isEmpty()) return Pair(Color.WHITE, Color.BLACK)
 
         // Quantize color to group similar shades (bits reduction)
         fun quantize(color: Int): Int {

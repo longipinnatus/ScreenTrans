@@ -17,7 +17,9 @@ data class TextElement(
     val isVertical: Boolean = false,
     val textColor: Int? = null,
     val backgroundColor: Int? = null,
-    val colorWeight: Int = 0
+    val colorWeight: Int = 0,
+    val confidence: Float = 1f,
+    val tightGlyphSize: Float = 0f
 ) : OcrEntity {
     fun offset(dx: Int, dy: Int) {
         bounds.offset(dx, dy)
@@ -30,7 +32,8 @@ data class TextElement(
         isVertical = isVertical,
         textColor = textColor,
         backgroundColor = backgroundColor,
-        colorWeight = colorWeight
+        colorWeight = colorWeight,
+        tightGlyphSize = tightGlyphSize
     )
 
     fun toTextBlock(): TextBlock = toTextLine().toTextBlock()
@@ -46,7 +49,8 @@ data class TextLine(
     val isVertical: Boolean = false,
     val textColor: Int? = null,
     val backgroundColor: Int? = null,
-    val colorWeight: Int = 0
+    val colorWeight: Int = 0,
+    val tightGlyphSize: Float = 0f
 ) : OcrEntity {
     init {
         require(elements.isNotEmpty()) { "TextLine must contain at least one element" }
@@ -106,6 +110,7 @@ fun List<OcrEntity>.toLogJson(): String = logGson.toJson(map { entity ->
             is TextElement -> {
                 toHex(entity.textColor)?.let { put("textColor", it) }
                 toHex(entity.backgroundColor)?.let { put("backgroundColor", it) }
+                put("confidence", String.format(java.util.Locale.US, "%.3f", entity.confidence))
                 if (entity.isVertical) put("vertical", true)
             }
 
